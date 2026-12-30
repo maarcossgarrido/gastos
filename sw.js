@@ -1,6 +1,6 @@
 // Guarda la app en el móvil para que abra sin internet. Los gastos no pasan por aquí.
-const CACHE = 'mis-gastos-2';
-const FILES = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icono-180.png', 'icono-512.png'];
+const CACHE = 'mis-gastos-3';
+const FILES = ['./', 'index.html', 'app.js', 'nube.js', 'manifest.webmanifest', 'icono-180.png', 'icono-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));

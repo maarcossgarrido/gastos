@@ -68,9 +68,63 @@ function clean(d) {
 }
 let S = blank(), broken = false;
 try { const r = localStorage.getItem(KEY); if (r) { const d = JSON.parse(r); S = clean(d); if (d.v === 1 && !localStorage.getItem(KEY + '-v1')) localStorage.setItem(KEY + '-v1', r); } } catch { broken = true; }
-function save() {
+function save(auto) {
   if (broken) return toast('No he podido leer tus datos. Restaura una copia en Ajustes.');
-  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { toast('No se ha podido guardar. Haz una copia ahora.'); }
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { return toast('No se ha podido guardar. Haz una copia ahora.'); }
+  if (!auto) { setMeta({ dirty: true }); later(); }
+}
+/* ---------- Nube: copia completa con número de versión ---------- */
+const MKEY = KEY + '-nube';
+let meta = { uid: '', rev: 0, dirty: false }, user = null, cloud = '', busy = false, again = false, st;
+try { meta = { ...meta, ...JSON.parse(localStorage.getItem(MKEY)) }; } catch {}
+function setMeta(m) { Object.assign(meta, m); try { localStorage.setItem(MKEY, JSON.stringify(meta)); } catch {} }
+function later() { clearTimeout(st); if (user) st = setTimeout(sync, 1500); }
+function status(t) { cloud = t; const e = $('#cloud'); if (e) e.textContent = t; }
+const why = e => ({ 'permission-denied': 'Firebase no deja guardar. Revisa las reglas de Firestore.', 'not-found': 'Falta crear la base de datos en Firestore.', 'auth/popup-blocked': 'El iPhone ha bloqueado la ventana de Google. Toca otra vez.', 'auth/unauthorized-domain': 'Falta autorizar maarcossgarrido.github.io en Firebase.', 'auth/operation-not-allowed': 'Falta activar Google en Firebase.', 'auth/network-request-failed': 'No hay conexión.' })[String(e?.code).replace('firestore/', '')] || (navigator.onLine ? `No ha funcionado (${e?.code || e?.message || 'error'}).` : 'Sin conexión. Se guardará al volver.');
+function adopt(r) {
+  let d; try { d = clean(JSON.parse(r.data)); } catch { return status('La copia de la nube no se puede leer.'); }
+  broken = false; S = d; $('#toast').hidden = true;
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { return status('No cabe en este móvil.'); }
+  setMeta({ uid: user.uid, rev: r.rev, dirty: false }); status('Todo guardado en la nube.'); draw();
+}
+async function push(rev) {
+  const data = JSON.stringify(S), uid = user.uid;
+  if (new Blob([data]).size > 9e5) return status('Hay demasiados datos para la nube. Usa la copia en Archivos.');
+  const n = await Nube.write(uid, rev, data);
+  if (!n) { again = true; return; }
+  setMeta({ uid, rev: n, dirty: JSON.stringify(S) !== data }); if (meta.dirty) again = true;
+  status('Todo guardado en la nube.');
+}
+async function sync() {
+  if (!user || !window.Nube) return;
+  if (busy) { again = true; return; }
+  if (dlg.open) return later();
+  busy = true; again = false; status('Guardando…');
+  try {
+    const uid = user.uid, r = await Nube.read(uid), same = meta.uid === uid;
+    if (user?.uid !== uid) return;
+    if (dlg.open) again = true;
+    else if (!r) { if (S.ready) await push(0); else status('Conectado. Aún no hay nada guardado.'); }
+    else if (!S.ready) adopt(r);
+    else if (same && r.rev === meta.rev) { if (meta.dirty) await push(r.rev); else status('Todo guardado en la nube.'); }
+    else if (same && !meta.dirty) adopt(r);
+    else choose(r);
+  } catch (e) { status(why(e)); } finally { busy = false; if (again) later(); }
+}
+function choose(r) {
+  let d; try { d = clean(JSON.parse(r.data)); } catch { return status('La copia de la nube no se puede leer.'); }
+  status('Falta elegir qué datos te quedas.');
+  sheet(`${title('Hay datos distintos')}<p>Lo que tienes en este móvil no coincide con lo guardado en tu cuenta. ¿Con cuál te quedas? El otro se sustituye.</p>
+  <p class="mute" style="margin-top:12px">Este móvil: ${S.tx.length} apuntes.<br>La nube: ${d.tx.length} apuntes, guardados el ${new Date(r.at).toLocaleString('es-ES', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}.</p>
+  <button class="btn">Usar los de la nube</button><button type="button" class="btn sec" data-a="mine">Usar los de este móvil</button>`, () => { try { localStorage.setItem(KEY + '-antes', JSON.stringify(S)); } catch {} dlg.close(); adopt(r); },
+  { mine: () => { dlg.close(); setMeta({ uid: user.uid, rev: r.rev, dirty: true }); sync(); } });
+}
+function login() { // sin esperas antes de abrir la ventana: si no, Safari la bloquea
+  if (!window.Nube) return toast('Sin conexión con Google. Prueba en unos segundos.');
+  Nube.login().catch(e => { if (!/closed-by-user|cancelled/.test(e?.code)) toast(why(e)); });
+}
+function startCloud() {
+  Nube.watch(u => { user = u; if (!u) cloud = ''; if (!dlg.open && (!S.ready || view === 'ajustes')) draw(); if (u) sync(); });
 }
 const cat = id => S.cats.find(c => c.id === id) || S.cats.find(c => c.id === 'otros');
 
@@ -97,7 +151,7 @@ function runFixed() {
   for (const f of S.fixed) for (const d of due(f, f.from, today())) {
     S.tx.push({ id: uid(), date: d, amt: f.amt, cat: f.cat, note: f.name, fid: f.id }); f.done = d.slice(0, 7); n++;
   }
-  if (n) save();
+  if (n) save(true);
 }
 /* ---------- Dinero total, pockets y agenda ---------- */
 const total = () => S.base + sum(S.tx, t => t.inc ? t.amt : -t.amt);
@@ -150,7 +204,7 @@ const V = {
       : c.hoy < 0 ? `<span class="warn">Hoy te has pasado ${eur(-c.hoy)}. ${c.days > 1 ? `Mañana, ${eur0(floor(c.on(addDays(t, 1))))}.` : ''}</span>`
       : `<span class="mute">${c.now ? `Hoy llevas ${eur(c.now)}. ` : ''}${till}</span>`;
     const ev = c.plans.filter(n => n.date <= t), none = S.goals.some(g => want(g) > 0) && !S.goals.some(g => g.moves.some(m => inP(p, m.date)));
-    const old = S.tx.length > 20 && (!S.backup || diff(S.backup, t) > 30);
+    const old = !user && S.tx.length > 20 && (!S.backup || diff(S.backup, t) > 30);
     const seg = [...S.goals.map(g => ({ n: g.name, a: Math.max(0, saved(g)), c: g.color })), { n: 'Gastos fijos', a: c.coming, c: '#8b9690' }, { n: 'Agenda', a: c.agenda, c: '#d09a2c' }, { n: 'Libre para gastar', a: c.left, c: 'var(--acc)', f: 1 }].filter(x => x.a || x.f), W = Math.max(1, sum(seg, x => Math.max(0, x.a)));
     return `<header><h1>Inicio</h1><button class="icon" data-a="go" data-v="ajustes" aria-label="Ajustes">${ico('settings')}</button></header>
     <div class="hero"><span>Puedes gastar hoy</span><b>${eur0(floor(Math.max(0, c.hoy)))}</b>${msg}</div>
@@ -216,8 +270,9 @@ const V = {
     <section><div class="head"><h2>Gastos fijos</h2><button class="link" data-a="fixed">Añadir</button></div>${[...S.fixed].sort((a, b) => a.day - b.day).map(f => `<button class="row" data-a="fixed" data-id="${esc(f.id)}"><span class="dot" style="--c:${cat(f.cat).color}">${ico(cat(f.cat).icon)}</span><span><span class="t">${esc(f.name)}</span><span class="small mute">Día ${f.day} de cada mes</span></span><b>${nf.format(f.amt / 100)}</b></button>`).join('') || '<p class="mute">Aún no tienes ninguno.</p>'}</section>
     ${rhythm()}
     <section><div class="head"><h2>Categorías</h2><button class="link" data-a="cat">Añadir</button></div>${S.cats.map(c => `<button class="row" data-a="cat" data-id="${esc(c.id)}"><span class="dot" style="--c:${c.color}">${ico(c.icon)}</span><span class="t">${esc(c.name)}</span>${ico('chevron-right')}</button>`).join('')}</section>
-    <section><h2>Tus datos</h2><p class="mute" style="margin-bottom:14px">Solo están en este móvil. Si borras la app, se pierden. ${S.backup ? `Última copia: ${fmt(S.backup, { day: 'numeric', month: 'long', year: 'numeric' })}.` : 'Todavía no has hecho ninguna copia.'}</p>
-    <button class="btn" data-a="backup">Guardar copia de seguridad</button><button class="btn sec" data-a="restore">Restaurar una copia</button><button class="btn sec" data-a="csv">Exportar para Excel</button></section>`;
+    <section><h2>Guardado en la nube</h2>${user ? `<p class="mute" style="margin-bottom:14px">${esc(user.email)}<br><span id="cloud" role="status">${esc(cloud)}</span></p><button class="btn sec" data-a="sync">Sincronizar ahora</button><button class="btn sec" data-a="logout">Cerrar sesión</button>` : `<p class="mute" style="margin-bottom:14px">Entra con tu cuenta para guardar tus datos solos y recuperarlos en otro móvil.</p><button class="btn" data-a="login">Entrar con Google</button>`}</section>
+    <section><h2>Tus datos</h2><p class="mute" style="margin-bottom:14px">${user ? 'Además de la nube, puedes guardar una copia en Archivos.' : 'Solo están en este móvil. Si borras la app, se pierden.'} ${S.backup ? `Última copia: ${fmt(S.backup, { day: 'numeric', month: 'long', year: 'numeric' })}.` : 'Todavía no has hecho ninguna copia.'}</p>
+    <button class="btn sec" data-a="backup">Guardar copia de seguridad</button><button class="btn sec" data-a="restore">Restaurar una copia</button><button class="btn sec" data-a="csv">Exportar para Excel</button></section>`;
   }
 };
 function list() {
@@ -239,7 +294,7 @@ function welcome() {
   <label>¿Cuánto sueles cobrar al mes?<input id="w-inc" inputmode="decimal" placeholder="Neto, más o menos" autocomplete="off"></label>
   <label>¿Qué día sueles cobrar?<input id="w-day" inputmode="numeric" placeholder="Del 1 al 31" autocomplete="off"></label>
   <label>¿Cuánto quieres ahorrar en cada cobro?<input id="w-sav" inputmode="decimal" placeholder="Por ejemplo, 100" autocomplete="off"></label>
-  <button class="btn">Empezar</button></form>${broken ? '<button class="btn sec" style="margin-top:10px" data-a="restore">Restaurar una copia</button><p class="bad">No he podido leer los datos guardados.</p>' : '<button class="btn sec" style="margin-top:10px" data-a="restore">Ya tengo una copia</button>'}`;
+  <button class="btn">Empezar</button></form>${user ? `<p class="mute" style="margin-top:14px">${esc(user.email)}<br><span id="cloud">${esc(cloud)}</span></p>` : '<button class="btn sec" style="margin-top:10px" data-a="login">Recuperar mis datos con Google</button>'}${broken ? '<button class="btn sec" style="margin-top:10px" data-a="restore">Restaurar una copia</button><p class="bad">No he podido leer los datos guardados.</p>' : '<button class="btn sec" style="margin-top:10px" data-a="restore">Ya tengo una copia</button>'}`;
 }
 function draw(top) {
   if (S.ready) runFixed();
@@ -476,7 +531,7 @@ const A = {
   week: e => { const i = RHYTHM.findIndex(x => x[0] === S.week[e.i]); S.week[e.i] = RHYTHM[(i + 1) % 5][0]; save(); draw(); },
   prev: () => { off--; draw(); }, next: () => { if (off < 0) off++; draw(); }, month: e => { off = Math.min(0, +e.o); draw(); },
   fcat: e => { fcat = e.id; $('#list').innerHTML = list(); document.querySelectorAll('.chips button').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === fcat)); },
-  see: e => { view = 'gastos'; fcat = e.id; q = ''; draw(true); }, close: () => dlg.close(), backup, csv, restore, skip: () => { skip = true; draw(true); }
+  see: e => { view = 'gastos'; fcat = e.id; q = ''; draw(true); }, close: () => dlg.close(), backup, csv, restore, login, sync, logout: () => Nube.logout().then(() => toast('Sesión cerrada. Tus datos siguen en este móvil.')), skip: () => { skip = true; draw(true); }
 };
 document.addEventListener('click', e => {
   if (e.target === dlg) return dlg.close();
@@ -495,7 +550,9 @@ document.addEventListener('submit', e => {
   save(); draw(true); navigator.storage?.persist?.();
 });
 let last = today();
-document.addEventListener('visibilitychange', () => { if (!document.hidden && today() !== last) { last = today(); if (!dlg.open) draw(); } });
+document.addEventListener('visibilitychange', () => { if (user) { clearTimeout(st); sync(); } if (!document.hidden && today() !== last) { last = today(); if (!dlg.open) draw(); } });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 draw();
+addEventListener('online', () => sync());
+if (window.Nube) startCloud(); else addEventListener('nube', startCloud, { once: true });
 }
