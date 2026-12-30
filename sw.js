@@ -1,5 +1,5 @@
 // Guarda la app en el móvil para que abra sin internet. Los gastos no pasan por aquí.
-const CACHE = 'mis-gastos-4';
+const CACHE = 'mis-gastos-5';
 const FILES = ['./', 'index.html', 'app.js', 'nube.js', 'manifest.webmanifest', 'icono-180.png', 'icono-512.png'];
 
 self.addEventListener('install', e => {
